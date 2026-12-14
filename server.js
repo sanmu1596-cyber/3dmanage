@@ -4,6 +4,7 @@ const bodyParser = require('body-parser');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
 const db = require('./database');
+const { fixMemberFks } = require('./fix_member_fk');
 const path = require('path');
 const auth = require('./auth');
 const usersController = require('./usersController');
@@ -467,6 +468,13 @@ devicesRouter.get('/', auth.checkPermission('devices', 'view'), (req, res) => {
   });
 });
 
+// assigned_to 规范化：空串/非数字 → null，避免出现 "谭丽群" 这类文本触发 FK 约束失败
+function normalizeAssigneeId(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 devicesRouter.post('/', auth.checkPermission('devices', 'edit'),
   validate({
     name: rules.name(100),
@@ -476,7 +484,8 @@ devicesRouter.post('/', auth.checkPermission('devices', 'edit'),
   (req, res) => {
   const { manufacturer, device_type, name, requirements, quantity, keeper,
           notes, adapter_completion_rate, total_bugs, completed_adaptations,
-          total_games, status, assigned_to } = req.body;
+          total_games, status } = req.body;
+  const assigned_to = normalizeAssigneeId(req.body.assigned_to);
   const sql = `INSERT INTO devices (manufacturer, device_type, name, requirements, quantity,
                                    keeper, notes, adapter_completion_rate, total_bugs,
                                    completed_adaptations, total_games, status, assigned_to,
@@ -499,7 +508,8 @@ devicesRouter.put('/:id', auth.checkPermission('devices', 'edit'),
   (req, res) => {
   const { manufacturer, device_type, name, requirements, quantity, keeper,
           notes, adapter_completion_rate, total_bugs, completed_adaptations,
-          total_games, status, assigned_to } = req.body;
+          total_games, status } = req.body;
+  const assigned_to = normalizeAssigneeId(req.body.assigned_to);
   const sql = `UPDATE devices SET manufacturer = ?, device_type = ?, name = ?, requirements = ?, quantity = ?,
                                  keeper = ?, notes = ?, adapter_completion_rate = ?, total_bugs = ?,
                                  completed_adaptations = ?, total_games = ?, status = ?, assigned_to = ?,
@@ -3356,6 +3366,19 @@ try {
 } catch(e) {
     console.error('[数据迁移] 缺陷状态迁移失败:', e.message);
 }
+
+// ===== 自动修复 members→users 迁移遗留的悬空外键（根治新增客户/测试/缺陷报 FK 失败）=====
+// 幂等：已修复的库自动跳过。失败不阻塞启动（仅告警），下一轮 restart 会重试。
+// ⚠️ 延迟 3 秒：database.js 启动时有 WAL/14索引/2秒后备份+完整性检查等并发操作，
+//    过早重建表会撞上 SQLITE_LOCKED（经验库 P0-4.3 并发时序坑）。
+setTimeout(() => {
+  fixMemberFks(db)
+    .then(({ fixed, skipped }) => {
+      if (fixed.length) console.log(`[启动] 悬空外键已修复并重建表: ${fixed.join(', ')}（FK 改指 users）`);
+      else console.log(`[启动] 悬空外键检查通过: ${skipped.join(', ')}`);
+    })
+    .catch((e) => console.error('[启动] 悬空外键修复失败(不影响服务启动，下轮restart重试):', e.message));
+}, 3000);
 
 // 启动服务器 (监听所有网络接口，支持外网访问)
 const HOST = process.env.HOST || '0.0.0.0';
