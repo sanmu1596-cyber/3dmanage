@@ -346,6 +346,23 @@ btn.classList.contains('active')
 
 ---
 
+#### 4.8b 表合并迁移后遗留悬空外键 → 新增报 FOREIGN KEY constraint failed（2026-12-14）
+
+**现象**：新增客户/测试/缺陷保存失败，报 `SQLITE_CONSTRAINT: FOREIGN KEY constraint failed`。
+
+**根因**：`migration_merge_users_members.js` 把 members 数据并入 users 并清空 members，但 **SQLite 不支持 ALTER 外键定义** → devices.assigned_to / tests.tester_id / bugs.assignee_id 仍 `REFERENCES members(id)` 空表 → 任何合法 users.id 都被 FK 拒绝。**①②库结构不一致**（①新造库 FK 已指 users，②老库 FK 指 members），线上跑②所以本地难复现。
+
+**排查三板斧**：
+1. `PRAGMA foreign_key_list(表名)` 看 FK 指向哪个表
+2. `SELECT sql FROM sqlite_master WHERE name='表名'` 看 DDL（注意 `LIKE '%REFERENCES members%'` 大小写敏感匹配不到，要用 lowercase）
+3. `PRAGMA foreign_key_check` 查全库健康
+
+**修复模式（根治）**：`fix_member_fk.js` 启动自动检测 + 事务内重建表（CREATE 新表 FK→users → `INSERT SELECT` 全数据 → DROP 旧表 → RENAME → 重建索引），幂等；**延迟 3 秒**避开 database.js 启动的 WAL/索引/备份并发（否则 SQLITE_LOCKED，见 4.3）；失败不阻塞 listen。配套给写入接口的 id 字段做规范化（空/非数字→null）防脏值。
+
+**⚠️ 通用教训**：任何"合并/废弃/改名表"的迁移，除了搬数据，**必须同步重建所有引用该表的外键**（SQLite 只能重建表改 FK）；且数据库文件不入 git，修复要做成"启动自动迁移"才能随 git pull + restart 生效。
+
+---
+
 ### 🟩 P2 — 显示/样式级
 
 #### 4.9 深色模式根级 CSS 变量缺失（2026-05-07）
