@@ -37,6 +37,83 @@ app.use(express.static('public', {
   }
 }));
 
+// ==================== 通用媒体/附件上传（富媒体表格用） ====================
+// 支持图片、视频、文档、压缩包等；落盘 uploads/YYYY-MM-DD/，带鉴权 + 白名单 + 体积限制
+const fs = require('fs');
+const multer = require('multer');
+const UPLOAD_DIR = path.join(__dirname, 'uploads');
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+app.use('/uploads', express.static(UPLOAD_DIR, {
+  maxAge: '7d',
+  setHeaders: (res, filePath) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // 非图片/视频强制下载，防止上传的 HTML/SVG 被当页面执行（XSS 防护）
+    const ext = path.extname(filePath).toLowerCase();
+    if (!['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.mp4', '.webm', '.ogg', '.mov'].includes(ext)) {
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+  }
+}));
+
+// 允许上传的扩展名（禁 html/js/svg 等可执行类型）
+const ALLOWED_UPLOAD_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp',
+  '.mp4', '.webm', '.ogg', '.mov', '.mp3', '.wav', '.m4a',
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.txt', '.csv', '.md', '.zip', '.rar', '.7z'
+]);
+const uploadStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const day = new Date().toISOString().slice(0, 10);
+    const dir = path.join(UPLOAD_DIR, day);
+    try { fs.mkdirSync(dir, { recursive: true }); cb(null, dir); }
+    catch (e) { cb(e); }
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_UPLOAD_EXTS.has(ext) ? ext : '.bin';
+    cb(null, Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8) + safeExt);
+  }
+});
+const mediaUpload = multer({
+  storage: uploadStorage,
+  limits: { fileSize: 50 * 1024 * 1024, files: 1 }, // 单文件上限 50MB
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+      return cb(new Error('不支持的文件类型：' + (ext || '无扩展名')));
+    }
+    cb(null, true);
+  }
+});
+function uploadKindOf(ext) {
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'].includes(ext)) return 'image';
+  if (['.mp4', '.webm', '.ogg', '.mov'].includes(ext)) return 'video';
+  return 'file';
+}
+function handleMediaUpload(req, res) {
+  if (!req.file) return res.status(400).json({ error: '未收到文件' });
+  const ext = path.extname(req.file.filename).toLowerCase();
+  const url = '/uploads/' + path.relative(UPLOAD_DIR, req.file.path).replace(/\\/g, '/');
+  res.json({
+    success: true,
+    url: url,
+    name: req.file.originalname,
+    size: req.file.size,
+    ext: ext,
+    type: uploadKindOf(ext)
+  });
+}
+// 三个入口指向同一处理：/api/upload/image（RichEditor 现用）、/api/upload/video、/api/upload/file、/api/upload
+['/api/upload', '/api/upload/image', '/api/upload/video', '/api/upload/file'].forEach((p) => {
+  app.post(p, auth.verifyToken, (req, res) => {
+    mediaUpload.single('file')(req, res, (err) => {
+      if (err) return res.status(400).json({ error: err.message });
+      handleMediaUpload(req, res);
+    });
+  });
+});
+
 // ==================== 操作日志表 ====================
 db.run(`CREATE TABLE IF NOT EXISTS activity_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -271,6 +348,17 @@ db.all("PRAGMA table_info(devices)", [], (err, columns) => {
     db.run("ALTER TABLE devices ADD COLUMN total_games INTEGER DEFAULT 0", (e) => {
       if (e) console.error('  [启动] devices添加total_games失败:', e.message);
       else console.log('  [启动] devices表已添加total_games列');
+    });
+  }
+});
+
+// 兼容旧库：确保 games 表有 work_output 列（富媒体工作输出，像在线文档一样贴图/文件/视频/URL）
+db.all("PRAGMA table_info(games)", [], (err, columns) => {
+  if (err || !columns) return;
+  if (!columns.some(c => c.name === 'work_output')) {
+    db.run("ALTER TABLE games ADD COLUMN work_output TEXT DEFAULT ''", (e) => {
+      if (e) console.error('  [启动] games添加work_output失败:', e.message);
+      else console.log('  [启动] games表已添加work_output列');
     });
   }
 });
@@ -676,7 +764,7 @@ gamesRouter.patch('/:id', auth.checkPermission('games', 'edit'), (req, res) => {
     'name', 'english_name', 'platform', 'game_id', 'game_type',
     'description', 'developer', 'operator', 'release_date', 'config_path',
     'adapter_progress', 'owner_id', 'online_status', 'quality',
-    'game_account', 'storage_location', 'game_engine'
+    'game_account', 'storage_location', 'game_engine', 'work_output'
   ];
   const updates = [];
   const values = [];

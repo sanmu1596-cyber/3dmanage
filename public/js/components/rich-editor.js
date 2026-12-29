@@ -114,6 +114,12 @@
       customUpload: customUpload,
       base64LimitSize: 10 * 1024
     };
+    // 视频：走后端 /api/upload/video（返回可播放 url）
+    editorConfig.MENU_CONF['uploadVideo'] = {
+      customUpload: function (file, insertFn) {
+        uploadTo('/api/upload/video', file, insertFn, '视频');
+      }
+    };
     if (typeof opt.onChange === 'function') {
       editorConfig.onChange = function (editor) {
         try { opt.onChange(editor.getHtml(), editor); } catch (e) { /* noop */ }
@@ -122,7 +128,34 @@
     return editorConfig;
   }
 
-  // 精简模式工具栏：去掉视频/全屏等重功能，保留格式化+图片+表格
+  // 通用上传：图片/视频/文件统一走 /api/upload/*（带 token）
+  function uploadTo(endpoint, file, insertFn, label) {
+    var fd = new FormData();
+    fd.append('file', file);
+    var headers = {};
+    var tk = getToken();
+    if (tk) headers['Authorization'] = 'Bearer ' + tk;
+
+    fetch(endpoint, {
+      method: 'POST',
+      headers: headers,
+      credentials: 'same-origin',
+      body: fd
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res && res.success && res.url) {
+          insertFn(res.url, res.alt || file.name, res.url);
+        } else {
+          alert((label || '上传') + '失败：' + ((res && res.error) || '未知错误'));
+        }
+      })
+      .catch(function (e) {
+        alert((label || '上传') + '出错：' + e.message);
+      });
+  }
+
+  // 精简模式工具栏：保留格式化+图片+表格+链接
   function buildToolbarConfig(mode) {
     var cfg = {};
     if (mode === 'simple') {
@@ -131,8 +164,8 @@
         'emotion', 'group-more-style'
       ];
     } else {
-      // default 模式也剔除视频上传（本系统富文本暂不需要视频，避免误传大文件）
-      cfg.excludeKeys = ['group-video', 'insertVideo', 'uploadVideo'];
+      // default 模式开放视频/链接/图片，支持富媒体工作输出
+      cfg.excludeKeys = ['fullScreen'];
     }
     return cfg;
   }
@@ -219,6 +252,18 @@
       setHtml: function (html) { if (editor) editor.setHtml(html || '<p><br></p>'); },
       isEmpty: function () { return editor ? editor.isEmpty() : true; },
       focus: function () { if (editor) editor.focus(); },
+      // 插入附件卡片（点击下载）
+      insertFile: function (url, name) {
+        if (!editor || !url) return;
+        var safeName = String(name || url).replace(/[<>&"']/g, '');
+        editor.dangerouslyInsertHtml('<p><a href="' + url + '" target="_blank" download>📎 ' + safeName + '</a></p>');
+      },
+      // 插入 URL 链接卡片
+      insertUrl: function (url, label) {
+        if (!editor || !url) return;
+        var safeLabel = String(label || url).replace(/[<>&"']/g, '');
+        editor.dangerouslyInsertHtml('<p><a href="' + url + '" target="_blank" rel="noopener">🔗 ' + safeLabel + '</a></p>');
+      },
       destroy: function () {
         try { if (rowResizeCleanup) rowResizeCleanup(); } catch (e) {}
         try { if (toolbar) toolbar.destroy(); } catch (e) {}

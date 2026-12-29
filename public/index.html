@@ -448,6 +448,7 @@
                                     <th data-field="game_account">游戏账号</th>
                                     <th data-field="storage_location">存储位置</th>
                                     <th data-field="game_engine">游戏引擎</th>
+                                    <th data-field="work_output">工作输出</th>
                                     <th>操作</th>
                                 </tr>
                             </thead>
@@ -2579,6 +2580,8 @@
                         .tx-col-resize { position:absolute; right:0; top:0; bottom:0; width:6px; cursor:col-resize; z-index:6; }
                         .tx-col-resize:hover, body.col-resizing .tx-col-resize { background:rgba(22,119,255,0.45); }
                         /* 删列小×：绝对定位右上角（避开右侧6px resize手柄），hover列头才显示，不占几何尺寸防抖动 */
+                        .work-output-cell { cursor:pointer; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+                        .work-output-cell:hover { background:rgba(22,119,255,0.06); }
                         .tx-col-del { position:absolute; top:1px; right:8px; width:15px; height:15px; line-height:14px; text-align:center; font-size:13px; color:#c0392b; background:rgba(255,255,255,0.9); border:1px solid rgba(192,57,43,0.4); border-radius:3px; cursor:pointer; z-index:7; display:none; }
                         .tx-board-table thead .tx-sub-h:hover .tx-col-del { display:block; }
                         .tx-col-del:hover { background:#c0392b; color:#fff; }
@@ -3524,6 +3527,27 @@
         </div>
     </div>
 
+    <!-- 游戏「工作输出」富媒体编辑弹窗（像在线文档一样贴图/贴文件/放视频/放URL） -->
+    <div id="work-output-modal" class="modal">
+        <div class="modal-content" style="max-width:920px;">
+            <div class="modal-header">
+                <h3 id="work-output-title">工作输出</h3>
+                <span class="close-btn" onclick="closeWorkOutputModal()">&times;</span>
+            </div>
+            <div style="padding:10px 20px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-small" onclick="document.getElementById('work-output-file-input').click()">📎 贴文件</button>
+                <input type="file" id="work-output-file-input" style="display:none" onchange="handleWorkOutputFile(this)">
+                <button type="button" class="btn btn-small" onclick="promptWorkOutputUrl()">🔗 贴URL</button>
+                <span style="font-size:12px;opacity:.65;margin-left:auto;">支持直接粘贴图片、拖拽文件、插入视频/表格</span>
+            </div>
+            <div id="work-output-editor" style="padding:10px 20px 16px;"></div>
+            <div class="form-submit" style="padding:0 20px 18px;">
+                <button type="button" class="btn btn-secondary" onclick="closeWorkOutputModal()">取消</button>
+                <button type="button" class="tool-btn tool-btn-primary" onclick="saveWorkOutput()">保存工作输出</button>
+            </div>
+        </div>
+    </div>
+
     <div id="test-modal" class="modal">
         <div class="modal-content">
             <div class="modal-header">
@@ -3713,10 +3737,10 @@
     <script src="js/components/tooltip.js?v=20260624c"></script>
     <script src="js/components/ui-dialog.js?v=20260624c"></script>
     <script src="js/components/a11y.js?v=20260624c"></script>
-    <script src="js/components/rich-editor.js?v=20260701b"></script>
+    <script src="js/components/rich-editor.js?v=20261229a"></script>
     <script src="js/crud-module.js?v=20260624c"></script>
     <script src="js/router.js?v=20260701f"></script>
-    <script src="js/entities.js?v=20260701c"></script>
+    <script src="js/entities.js?v=20261229a"></script>
     <script src="js/plans.js?v=20260701c"></script>
     <script src="js/dashboard.js?v=20260624c"></script>
     <script src="js/ui-features.js?v=20260624c"></script>

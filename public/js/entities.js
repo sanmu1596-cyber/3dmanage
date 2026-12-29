@@ -117,7 +117,7 @@ function saveColumnOrderForTable(tableId) {
 registerColumnConfig('games-table',
     ['name', 'english_name', 'platform', 'game_id', 'game_type', 'description',
      'developer', 'operator', 'release_date', 'config_path',
-     'owner', 'online_status', 'quality', 'game_account', 'storage_location', 'game_engine'],
+     'owner', 'online_status', 'quality', 'game_account', 'storage_location', 'game_engine', 'work_output'],
     'gamesColumnOrder'
 );
 
@@ -492,6 +492,9 @@ function renderGamesPage() {
                         break;
                     case 'game_engine':
                         rowHtml += `<td class="editable-cell" ondblclick="startGameTextEdit(this, ${game.id}, 'game_engine')" title="双击编辑">${escapeHtml(game.game_engine || '-')}</td>`;
+                        break;
+                    case 'work_output':
+                        rowHtml += `<td class="work-output-cell" onclick="openWorkOutputModal(${game.id})" title="点击编辑工作输出（贴图/文件/视频/URL）">${renderWorkOutputSummary(game.work_output)}</td>`;
                         break;
                 }
             });
@@ -3949,3 +3952,128 @@ function initHeaderDrag(tableId) {
     });
 }
 
+
+// ==================== 游戏「工作输出」富媒体单元格 ====================
+// 像在线文档一样在表格里记录报告/数据/图片/文件/视频/URL，点击单元格弹富文本编辑器
+var _workOutputEditor = null;
+var _workOutputGameId = null;
+
+function renderWorkOutputSummary(html) {
+    if (!html || !String(html).trim()) return '<span style="opacity:.4;">＋ 添加</span>';
+    var box = document.createElement('div');
+    box.innerHTML = String(html);
+    var imgs = box.querySelectorAll('img');
+    var vids = box.querySelectorAll('video, source');
+    var links = box.querySelectorAll('a[href]');
+    var parts = [];
+    if (imgs.length) {
+        // 取第一张小图做缩略图（只展示，不撑大单元格）
+        var src = imgs[0].getAttribute('src') || '';
+        if (src && /^(\/|https?:\/\/|data:image\/)/i.test(src)) {
+            parts.push('<img src="' + escapeHtml(src) + '" style="width:28px;height:28px;object-fit:cover;border-radius:4px;vertical-align:middle;margin-right:4px;">');
+        }
+        parts.push('<span>🖼️' + imgs.length + '</span>');
+    }
+    if (vids.length) parts.push('<span>🎬' + vids.length + '</span>');
+    if (links.length) parts.push('<span>🔗' + links.length + '</span>');
+    var txt = (box.textContent || box.innerText || '').trim().replace(/\s+/g, ' ');
+    if (txt) parts.push('<span>' + escapeHtml(txt.slice(0, 24)) + (txt.length > 24 ? '…' : '') + '</span>');
+    if (!parts.length) parts.push('<span>📝 已填写</span>');
+    return '<span style="display:inline-flex;align-items:center;gap:5px;max-width:220px;overflow:hidden;white-space:nowrap;font-size:12px;cursor:pointer;">' + parts.join('') + '</span>';
+}
+
+function openWorkOutputModal(gameId) {
+    var game = (window.allGamesData || []).find(function (g) { return g.id === gameId; });
+    if (!game) return;
+    _workOutputGameId = gameId;
+    var titleEl = document.getElementById('work-output-title');
+    if (titleEl) titleEl.textContent = '工作输出 · ' + (game.name || '');
+    closeWorkOutputEditorOnly();
+    if (typeof RichEditor !== 'undefined' && RichEditor.isReady && RichEditor.isReady()) {
+        _workOutputEditor = RichEditor.create({
+            containerId: 'work-output-editor',
+            value: game.work_output || '',
+            height: 340,
+            placeholder: '记录适配报告、数据表、截图、文件、视频或链接…（可直接粘贴图片）'
+        });
+    } else {
+        var c = document.getElementById('work-output-editor');
+        if (c) c.innerHTML = '<textarea id="work-output-fallback" rows="12" style="width:100%;box-sizing:border-box;">' + escapeHtml(game.work_output || '') + '</textarea>';
+    }
+    openModal('work-output-modal');
+}
+
+function closeWorkOutputEditorOnly() {
+    if (_workOutputEditor) {
+        try { _workOutputEditor.destroy(); } catch (e) {}
+        _workOutputEditor = null;
+    }
+    var c = document.getElementById('work-output-editor');
+    if (c) c.innerHTML = '';
+}
+
+function closeWorkOutputModal() {
+    closeWorkOutputEditorOnly();
+    _workOutputGameId = null;
+    closeModal('work-output-modal');
+}
+
+function getWorkOutputHtml() {
+    if (_workOutputEditor) return _workOutputEditor.getHtml();
+    var fb = document.getElementById('work-output-fallback');
+    return fb ? fb.value : '';
+}
+
+async function saveWorkOutput() {
+    if (!_workOutputGameId) return;
+    var html = getWorkOutputHtml();
+    try {
+        var resp = await authFetch(`${API_BASE}/games/${_workOutputGameId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ work_output: html })
+        });
+        var res = await resp.json();
+        if (!resp.ok) throw new Error(res.error || '保存失败');
+        var game = (window.allGamesData || []).find(function (g) { return g.id === _workOutputGameId; });
+        if (game) game.work_output = html;
+        closeWorkOutputModal();
+        if (typeof showToast === 'function') showToast('工作输出已保存', 'success');
+        if (typeof loadGames === 'function') loadGames();
+    } catch (e) {
+        console.error('保存工作输出失败:', e);
+        if (typeof showToast === 'function') showToast('保存失败：' + e.message, 'danger');
+    }
+}
+
+async function handleWorkOutputFile(input) {
+    var file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) {
+        if (typeof showToast === 'function') showToast('文件不能超过 50MB', 'danger');
+        input.value = '';
+        return;
+    }
+    try {
+        var fd = new FormData();
+        fd.append('file', file);
+        var headers = {};
+        var tk = typeof getToken === 'function' ? getToken() : '';
+        if (tk) headers['Authorization'] = 'Bearer ' + tk;
+        var resp = await fetch('/api/upload/file', { method: 'POST', headers: headers, credentials: 'same-origin', body: fd });
+        var res = await resp.json();
+        if (!res.success) throw new Error(res.error || '上传失败');
+        if (_workOutputEditor && _workOutputEditor.insertFile) _workOutputEditor.insertFile(res.url, res.name);
+        if (typeof showToast === 'function') showToast('文件已贴入', 'success');
+    } catch (e) {
+        if (typeof showToast === 'function') showToast('上传失败：' + e.message, 'danger');
+    }
+    input.value = '';
+}
+
+function promptWorkOutputUrl() {
+    var url = prompt('请输入 URL（https://…）');
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    if (_workOutputEditor && _workOutputEditor.insertUrl) _workOutputEditor.insertUrl(url, url);
+}
