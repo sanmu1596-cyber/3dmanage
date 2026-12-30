@@ -363,7 +363,61 @@ btn.classList.contains('active')
 
 ---
 
+### 🟥 P0 — 认证/安全级
+
+#### 4.8c 上传接口 token header 不匹配（2026-07-01）
+
+**现象**：本地开发一切正常，部署到非 localhost 环境后富文本贴图、工作输出贴文件全部 401。
+
+**根因**：`auth.verifyToken` 只读 `req.headers['x-auth-token']`（全局 `authFetch` 用的就是这个），但三处文件上传代码（`rich-editor.js` 的 `uploadTo`/`uploadImage`、`entities.js` 的 `handleWorkOutputFile`）用的是 `Authorization: Bearer <token>`。上传走的是 `fetch + FormData`，**不能复用 authFetch**（它会带 `Content-Type: application/json`，会破坏 multipart boundary），于是各自手写 header，就此分叉。本地是 dev 模式（`isDevMode` 判断 localhost 直接放行），所以永远测不出来。
+
+**修复**：① `auth.js` 的 verifyToken 兼容两种传法（`x-auth-token` 优先，其次剥 `Bearer ` 前缀）；② 三处上传代码统一改用 `X-Auth-Token`，与全局一致。
+
+**⚠️ 通用教训**：**凡是绕过 authFetch 手写 fetch 的地方（上传、下载、EventSource），必须显式核对认证 header 与 `verifyToken` 一致**；且"本地 dev 模式跳过认证"会掩盖所有认证问题，涉及认证的改动必须用非 localhost 方式验证（如 curl 带 header + 断言 401）。
+
+---
+
+### 🟨 P1 — 功能/交互级
+
+#### 4.8d 动态节点被 a11y 脚本误加 role="button"（2026-07-01）
+
+**现象**：数据表渲染出的 `<table>` 被加上 `role="button" tabindex="0"`，`<option>` 也被加，破坏表格语义与原生下拉行为。
+
+**根因**：`a11y.js` 的 `enhance(el)` 假设传入的都是命中 `SELECTORS` 的元素（`enhanceAll` 里确实先 querySelectorAll 再 enhance），但 MutationObserver 回调里对 `addedNodes` **直接调用 `enhance(n)`**，没有先过滤。任何被 innerHTML 插入的节点（table/option/tr/td）都会被误加角色。
+
+**修复**：`enhance()` 开头补 `if (!el.matches(SELECTORS.join(','))) return;`。
+
+**⚠️ 通用教训**：MutationObserver 回调里的 `addedNodes` 是**任意元素**，复用针对"已筛选集合"编写的处理函数前必须重新校验命中条件。
+
+---
+
+#### 4.8e 纯 HTML table 实现腾讯文档式表格的要点（2026-07-01）
+
+新增数据表模块（`data-tables.js` + `public/js/data-tables.js` + `public/data-tables.css`）时，先调研了腾讯文档智能表格 / 飞书多维表格 / Airtable 的交互与纯 HTML table 实现坑，落地要点：
+
+| 要点 | 做法 | 踩坑 |
+|------|------|------|
+| sticky 冻结 | `border-collapse: separate; border-spacing: 0`；边框画在 th/td 上 | `collapse` 会吃掉 sticky 单元格边框，横向滚动后边框"消失" |
+| sticky 背景 | 冻结单元格**显式**写不透明背景 | 不写会透出下层内容（sticky 不继承父背景） |
+| sticky 层级 | 表头 10 / 首列 5 / 左上交叉格 20（正 z-index） | 默认 auto 会被 DOM 顺序靠后的普通单元格盖住 |
+| 分组表头 | 真合并（colspan/rowspan），数据区不合并 | 数据区合并会破坏排序/筛选/导出 |
+| 分组算法 | 按"相邻同名 group_name"分段；**空分组每列独立成段** | 空串被当成同名组 → 多个无分组列被合并成一格，列名丢失 |
+| 槽位校验 | 分组行槽位 == colgroup 总列数；叶子行槽位 == 非空分组列数 | rowspan 占位要在校验公式里只算 1 个视觉列，否则误判 MISMATCH |
+| 编辑态 | `position: fixed` 浮层**覆盖**单元格，滚动时跟随 | 替换 td 内容会导致列宽/行高跳动（见 4.x 表格抖动教训） |
+| 选中态 | 只加 `box-shadow: inset`，不改 padding/border | 改几何尺寸会触发整表重排 |
+| 列宽 | `<colgroup><col>` + `table-layout: fixed`，拖拽同步改 col 与 th | 宽度写在 table 上，在 overflow 容器里拖拽后整体宽度不变 |
+| 键盘 | 根容器单点 `keydown` 委托；Enter 提交下移 / Tab 右移 / Esc 取消；双击前的 click 要能共存 | 逐控件绑定会在失焦后丢失导航 |
+| 中文输入法 | 编辑器 input 上 `compositionstart/end` + `e.isComposing` 判断 | 不判断会把拼音选词的回车当成"提交并下移" |
+| 粘贴 | 只监听同步 `paste` 事件；优先 `text/html`（DOMParser 解析并展开 rowspan/colspan），降级 `text/plain` | `navigator.clipboard.read()` 需 HTTPS+手势+权限，是"粘贴失效"的头号原因 |
+| 粘贴图片 | `clipboardData.items` → `getAsFile()` **同步取走** → ObjectURL 预览 → 上传 → 换成服务端 URL | 事件回调里 `await` 后 DataTransfer 可能已失效 |
+| 粘贴类型校验 | 按目标列类型 coerce；**图片/附件列只接受 URL，普通文本返回 null 跳过** | 否则文本会被当成图片 src 渲染成裂图并 404 |
+
+**⚠️ 通用教训**：做"像腾讯文档一样的表格"，先决定**渲染方案**——canvas+DOM 叠加是十万级单元格的唯一解；本项目量级（几百行×几十列）用纯 `<table>` 完全够，且天然拿到语义化 DOM 与无障碍能力。**不要用 `div` 模拟表格**（失去列对齐与 colspan 语义）。
+
+---
+
 ### 🟩 P2 — 显示/样式级
+
 
 #### 4.9 深色模式根级 CSS 变量缺失（2026-05-07）
 

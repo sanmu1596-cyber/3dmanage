@@ -15,6 +15,7 @@ const interlaceIssuesRouter = require('./interlace-issues');
 const interlaceVersionsRouter = require('./interlace-versions');
 const clientIssuesRouter = require('./client-issues');
 const tencentBoardRouter = require('./tencent-board');
+const dataTablesRouter = require('./data-tables');
 const faqRouter = require('./faq');
 const { validate, rules } = require('./validator');
 
@@ -3030,6 +3031,7 @@ app.use('/api/interlace-versions', interlaceVersionsRouter);
 app.use('/api/client-issues', clientIssuesRouter);
 app.use('/api/faq', faqRouter);
 app.use('/api/tencent-board', tencentBoardRouter);
+app.use('/api/data-tables', dataTablesRouter);
 app.use('/api/focus-items', focusItemsRouter);
 
 // ==================== 汇报报表 API ====================

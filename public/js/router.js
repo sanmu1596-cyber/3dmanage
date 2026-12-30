@@ -132,7 +132,7 @@ function switchTab(tabId, fromHash) {
 // 按需加载当前Tab数据
 async function loadTabData(tabId, switchId) {
     // 显示刷新指示器
-    const tabLabels = { games:'游戏库', members:'项目成员库', devices:'客户库', tests:'测试列表', bugs:'缺陷列表', progress:'适配进展' };
+    const tabLabels = { games:'游戏库', members:'项目成员库', devices:'客户库', tests:'测试列表', bugs:'缺陷列表', progress:'适配进展', 'data-tables':'数据表' };
     if (tabLabels[tabId]) showRefreshIndicator(`正在加载${tabLabels[tabId]}...`);
 
     // 确保字段选项已加载（全局依赖）
@@ -260,6 +260,15 @@ async function _doLoadTabData(tabId, switchId) {
             break;
         case 'faq':
             if (typeof loadFaq === 'function') loadFaq();
+            break;
+        case 'data-tables':
+            // 数据表模块：需要游戏列表做关联筛选
+            if (typeof loadDataTables === 'function') {
+                if (!allGamesData || allGamesData.length === 0) {
+                    try { await loadGames(); } catch (e) { console.error('加载游戏数据失败:', e); }
+                }
+                await loadDataTables();
+            }
             break;
     }
     // 基础数据三库：非管理员只读控制
@@ -742,7 +751,8 @@ const BREADCRUMB_MAP = {
     'interlace-versions':{label:'交织版本', icon: '🔀', parent: 'devices' },
     'client-issues':{label: '客户端问题', icon: '⚠️', parent: 'games' },
     'reports':    { label: '汇报报表', icon: '📊', parent: null },
-    'faq':        { label: 'FAQ知识库', icon: '💡', parent: null }
+    'faq':        { label: 'FAQ知识库', icon: '💡', parent: null },
+    'data-tables':{ label: '数据表', icon: '📑', parent: 'games' }
 };
 
 function updateBreadcrumb(tabId) {

@@ -189,7 +189,8 @@ var visibleColumns = {
     quality: true,
     game_account: true,
     storage_location: true,
-    game_engine: true
+    game_engine: true,
+    work_output: true
 };
 
 // 设备列表显示列配置（var 声明确保挂载到 window）

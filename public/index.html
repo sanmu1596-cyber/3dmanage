@@ -9,6 +9,8 @@
     <link rel="stylesheet" href="styles-tapd.css?v=20260701b">
     <!-- ★ GUI 设计规范（最后加载，全局统一） -->
     <link rel="stylesheet" href="design-system.css?v=20260624c">
+    <!-- ★ 数据表模块（腾讯文档智能表格风格） -->
+    <link rel="stylesheet" href="data-tables.css?v=20260701a">
     <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <!-- 富文本编辑器内核：wangEditor-next 社区版（表格列宽可拖/多选单元格批量格式化/合并拆分；全局名仍为 wangEditor，供 RichEditor 通用组件使用） -->
@@ -87,6 +89,9 @@
                         </a>
                         <a class="sidebar-item" data-tab="game-versions" onclick="switchTab('game-versions')">
                             <span class="sidebar-icon">📦</span>版本管理
+                        </a>
+                        <a class="sidebar-item" data-tab="data-tables" onclick="switchTab('data-tables')">
+                            <span class="sidebar-icon">📑</span>数据表
                         </a>
                     </div>
                 </div>
@@ -422,6 +427,7 @@
                             <div class="checkbox-group"><label class="checkbox-label"><input type="checkbox" value="game_account" checked><span>游戏账号</span></label></div>
                             <div class="checkbox-group"><label class="checkbox-label"><input type="checkbox" value="storage_location" checked><span>存储位置</span></label></div>
                             <div class="checkbox-group"><label class="checkbox-label"><input type="checkbox" value="game_engine" checked><span>游戏引擎</span></label></div>
+                            <div class="checkbox-group"><label class="checkbox-label"><input type="checkbox" value="work_output" checked><span>工作输出</span></label></div>
                         </div>
                     </div>
 
@@ -457,6 +463,42 @@
                     </div>
                     <div class="module-stats" id="games-stats">
                         <div class="stats-items" id="games-stats-items"></div>
+                    </div>
+                </section>
+
+                <!-- ========== 数据表（腾讯文档智能表格风格） ========== -->
+                <section id="data-tables" class="tab-content">
+                    <div class="dt-page">
+                        <!-- 工具栏 -->
+                        <div class="dt-toolbar">
+                            <div class="dt-toolbar-left">
+                                <input type="text" id="dt-title" class="dt-title-input" placeholder="数据表名称"
+                                       onchange="dtRenameTable(this.value)" title="点击修改表名">
+                                <select id="dt-game-filter" class="compact-select" onchange="dtOnGameFilterChange(this.value)" title="按游戏筛选">
+                                    <option value="">全部游戏</option>
+                                </select>
+                                <span class="dt-status" id="dt-status"></span>
+                            </div>
+                            <div class="dt-toolbar-right">
+                                <button class="tool-btn" onclick="dtAddRow()"><span class="tool-icon">＋</span>添加行</button>
+                                <button class="tool-btn" onclick="dtAddColumn()"><span class="tool-icon">＋</span>添加列</button>
+                                <button class="tool-btn" onclick="dtImportExcel()"><span class="tool-icon">📥</span>导入 Excel</button>
+                                <button class="tool-btn" onclick="dtExportCsv()"><span class="tool-icon">📤</span>导出 CSV</button>
+                            </div>
+                        </div>
+                        <div class="dt-tip">💡 单击选中 · 双击 / Enter 编辑 · Tab 右移 · Esc 取消 · <b>Ctrl+V</b> 可直接粘贴 Excel 区域或截图 · 表头 / 行号右键管理列与行 · 拖拽表头边界调列宽</div>
+
+                        <!-- 主体：左侧表列表 + 右侧网格 -->
+                        <div class="dt-main">
+                            <aside class="dt-side">
+                                <div class="dt-side-head">
+                                    <span>数据表</span>
+                                    <button class="tool-btn" style="height:24px;padding:0 8px;font-size:12px;" onclick="dtNewTable()" title="新建数据表">＋ 新建表</button>
+                                </div>
+                                <div class="dt-table-list" id="dt-table-list"></div>
+                            </aside>
+                            <div class="dt-grid-wrap" id="dt-grid-wrap" tabindex="0"></div>
+                        </div>
                     </div>
                 </section>
 
@@ -3729,18 +3771,19 @@
 
     <script src="gameAccountsData.js"></script>
     <!-- 模块化JS（按依赖顺序加载） -->
-    <script src="js/core.js?v=20260630e"></script>
+    <script src="js/core.js?v=20261229b"></script>
     <script src="js/auth.js?v=20260630e"></script>
     <!-- ★ 通用UI组件 -->
     <script src="js/components/searchable-select.js?v=20260624c"></script>
     <script src="js/components/media-viewer.js?v=20260624c"></script>
     <script src="js/components/tooltip.js?v=20260624c"></script>
     <script src="js/components/ui-dialog.js?v=20260624c"></script>
-    <script src="js/components/a11y.js?v=20260624c"></script>
+    <script src="js/components/a11y.js?v=20260701a"></script>
     <script src="js/components/rich-editor.js?v=20261229a"></script>
     <script src="js/crud-module.js?v=20260624c"></script>
-    <script src="js/router.js?v=20260701f"></script>
+    <script src="js/router.js?v=20260701g"></script>
     <script src="js/entities.js?v=20261229a"></script>
+    <script src="js/data-tables.js?v=20260701c"></script>
     <script src="js/plans.js?v=20260701c"></script>
     <script src="js/dashboard.js?v=20260624c"></script>
     <script src="js/ui-features.js?v=20260624c"></script>

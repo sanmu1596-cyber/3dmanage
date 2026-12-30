@@ -502,6 +502,7 @@ function renderGamesPage() {
             rowHtml += `
                 <td class="text-center action-icons">
                     <button class="btn btn-small btn-edit" onclick="editGame(${game.id})">编辑</button>
+                    <span class="dt-game-entry" title="查看该游戏关联的数据表（摸底表/附加信息）" onclick="event.stopPropagation();openGameDataTables(${game.id})">📑 数据表</span>
                     <button class="btn btn-small btn-delete" onclick="deleteGame(${game.id})">删除</button>
                 </td>
             `;
@@ -4059,7 +4060,7 @@ async function handleWorkOutputFile(input) {
         fd.append('file', file);
         var headers = {};
         var tk = typeof getToken === 'function' ? getToken() : '';
-        if (tk) headers['Authorization'] = 'Bearer ' + tk;
+        if (tk) headers['X-Auth-Token'] = tk;
         var resp = await fetch('/api/upload/file', { method: 'POST', headers: headers, credentials: 'same-origin', body: fd });
         var res = await resp.json();
         if (!res.success) throw new Error(res.error || '上传失败');
