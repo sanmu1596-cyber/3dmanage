@@ -65,7 +65,12 @@ const ALLOWED_UPLOAD_EXTS = new Set([
 ]);
 const uploadStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const day = new Date().toISOString().slice(0, 10);
+    // 用本地时区日期分目录。toISOString() 是 UTC，服务器在 UTC+8 时，
+    // 凌晨 0-8 点上传的文件会落到"昨天"的目录里，排查问题时容易对不上号。
+    const d = new Date();
+    const day = d.getFullYear() + '-' +
+      String(d.getMonth() + 1).padStart(2, '0') + '-' +
+      String(d.getDate()).padStart(2, '0');
     const dir = path.join(UPLOAD_DIR, day);
     try { fs.mkdirSync(dir, { recursive: true }); cb(null, dir); }
     catch (e) { cb(e); }
