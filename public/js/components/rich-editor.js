@@ -82,7 +82,7 @@
     fd.append('file', file);
     var headers = {};
     var tk = getToken();
-    if (tk) headers['Authorization'] = 'Bearer ' + tk;
+    if (tk) headers['X-Auth-Token'] = tk;
 
     fetch('/api/upload/image', {
       method: 'POST',
@@ -134,7 +134,7 @@
     fd.append('file', file);
     var headers = {};
     var tk = getToken();
-    if (tk) headers['Authorization'] = 'Bearer ' + tk;
+    if (tk) headers['X-Auth-Token'] = tk;
 
     fetch(endpoint, {
       method: 'POST',

@@ -108,7 +108,10 @@ const verifyToken = (req, res, next) => {
     return next();
   }
 
-  const token = req.headers['x-auth-token'];
+  // 兼容两种传法：X-Auth-Token（authFetch / 新代码）与 Authorization: Bearer（文件上传等旧调用）
+  const authHeader = req.headers['authorization'] || '';
+  const token = req.headers['x-auth-token']
+    || (authHeader.replace(/^Bearer\s+/i, '').trim() || undefined);
   
   if (!token) {
     return res.status(401).json({ error: '未提供认证token' });

@@ -26,7 +26,11 @@
     ];
 
     function enhance(el) {
-        if (!el || el.dataset.a11yReady === '1') return;
+        if (!el || el.nodeType !== 1) return;
+        if (el.dataset.a11yReady === '1') return;
+        // ★ 只增强命中选择器的元素。MutationObserver 会把任意新增节点（含 table/option/tr 等）
+        //   直接喂进来，若不先过滤会给它们误加 role="button" tabindex="0"，破坏表格语义与样式。
+        if (!el.matches(SELECTORS.join(','))) return;
         // 已是原生可聚焦元素（button/input/真正的链接）跳过
         if (el.matches('button, input, select, textarea, a[href]')) return;
         el.dataset.a11yReady = '1';
