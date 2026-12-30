@@ -10,7 +10,7 @@
     <!-- ★ GUI 设计规范（最后加载，全局统一） -->
     <link rel="stylesheet" href="design-system.css?v=20260624c">
     <!-- ★ 数据表模块（腾讯文档智能表格风格） -->
-    <link rel="stylesheet" href="data-tables.css?v=20260701a">
+    <link rel="stylesheet" href="data-tables.css?v=20261230a">
     <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <!-- 富文本编辑器内核：wangEditor-next 社区版（表格列宽可拖/多选单元格批量格式化/合并拆分；全局名仍为 wangEditor，供 RichEditor 通用组件使用） -->
@@ -486,7 +486,7 @@
                                 <button class="tool-btn" onclick="dtExportCsv()"><span class="tool-icon">📤</span>导出 CSV</button>
                             </div>
                         </div>
-                        <div class="dt-tip">💡 单击选中 · 双击 / Enter 编辑 · Tab 右移 · Esc 取消 · <b>Ctrl+V</b> 可直接粘贴 Excel 区域或截图 · 表头 / 行号右键管理列与行 · 拖拽表头边界调列宽</div>
+                        <div class="dt-tip">💡 单击选中 · <b>拖拽 / Shift+点击框选区域</b> · 双击 / Enter 编辑 · Tab 右移 · Esc 取消 · <b>拖右下角小方块批量填充</b>（双样本自动找规律，双击向下填满）· <b>Ctrl+Z / Ctrl+Y</b> 撤销重做 · <b>Ctrl+D / Ctrl+R</b> 向下 / 向右填充 · <b>Delete</b> 批量清除 · <b>Ctrl+V</b> 粘贴 Excel 区域或截图 · 表头 / 行号右键管理列与行 · 拖拽表头边界调列宽</div>
 
                         <!-- 主体：左侧表列表 + 右侧网格 -->
                         <div class="dt-main">
@@ -3783,7 +3783,7 @@
     <script src="js/crud-module.js?v=20260624c"></script>
     <script src="js/router.js?v=20260701g"></script>
     <script src="js/entities.js?v=20261229a"></script>
-    <script src="js/data-tables.js?v=20260701c"></script>
+    <script src="js/data-tables.js?v=20261230a"></script>
     <script src="js/plans.js?v=20260701c"></script>
     <script src="js/dashboard.js?v=20260624c"></script>
     <script src="js/ui-features.js?v=20260624c"></script>

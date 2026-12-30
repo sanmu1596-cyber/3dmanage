@@ -290,6 +290,66 @@ router.delete('/:id/rows/:rowId', (req, res) => {
   });
 });
 
+// 批量改单元格：body.updates = [{ row_id, cells: { col_key: value } }]，单事务原子提交
+// 供「填充柄批量填充 / 批量清除 / 粘贴 / 撤销重做」使用，避免逐行 PATCH 造成半成品状态
+router.put('/:id/rows/batch', (req, res) => {
+  const tableId = Number(req.params.id);
+  const updates = (req.body && req.body.updates) || [];
+  if (!Array.isArray(updates) || !updates.length) {
+    return res.status(400).json({ error: 'updates 必须是非空数组' });
+  }
+  const MAX_ROWS = 2000;
+  if (updates.length > MAX_ROWS) {
+    return res.status(400).json({ error: `单次批量最多 ${MAX_ROWS} 行，请分批操作` });
+  }
+
+  let pending = updates.length;
+  let failed = null;
+  let done = false;
+
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (failed) {
+      db.run('ROLLBACK');
+      return res.status(500).json({ error: failed });
+    }
+    db.run('COMMIT', (e) => {
+      if (e) return res.status(500).json({ error: e.message });
+      res.json({ success: true, updated: updates.length });
+    });
+  };
+
+  db.serialize(() => {
+    db.run('BEGIN TRANSACTION');
+    updates.forEach((u) => {
+      const rowId = Number(u && u.row_id);
+      const incoming = (u && u.cells) || {};
+      if (!rowId || !Object.keys(incoming).length) {
+        if (--pending === 0) finish();
+        return;
+      }
+      db.get('SELECT cells FROM dt_rows WHERE id = ? AND table_id = ?', [rowId, tableId], (err, row) => {
+        if (err || !row) {
+          if (!failed) failed = err ? err.message : `行不存在: ${rowId}`;
+          if (--pending === 0) finish();
+          return;
+        }
+        const cells = safeJson(row.cells, {});
+        Object.keys(incoming).forEach((k) => { cells[k] = incoming[k]; });
+        db.run(
+          'UPDATE dt_rows SET cells = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND table_id = ?',
+          [JSON.stringify(cells), rowId, tableId],
+          (e2) => {
+            if (e2 && !failed) failed = e2.message;
+            if (--pending === 0) finish();
+          }
+        );
+      });
+    });
+  });
+});
+
 router.put('/:id/rows/reorder', (req, res) => {
   const tableId = Number(req.params.id);
   const ids = (req.body && req.body.ids) || [];

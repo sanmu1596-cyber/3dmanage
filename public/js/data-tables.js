@@ -25,7 +25,12 @@
         table: null,
         columns: [],
         rows: [],
-        sel: null,          // { r, c } 数据行列索引（c 不含序号列）
+        sel: null,          // { r, c } 锚点（活动单元格）
+        focus: null,        // { r, c } 选区活动端（Shift 扩展时移动的一端）
+        range: null,        // { r1, c1, r2, c2 } 归一化矩形选区；null 表示单格
+        undo: [],           // 撤销栈（一次拖拽填充 / 一次清除 = 一个事务）
+        redo: [],
+        lastFill: null,     // 最近一次填充，供"填充选项"切换重算
         editing: false,
         gameId: null,       // 按游戏筛选
         games: [],
@@ -150,6 +155,12 @@
             DT.columns = res.columns || [];
             DT.rows = res.rows || [];
             DT.sel = null;
+            DT.focus = null;
+            DT.range = null;
+            DT.undo = [];        // 换表后旧撤销栈（行 id 属于另一张表）必须清空
+            DT.redo = [];
+            DT.lastFill = null;
+            hideFillOptions();
             renderTableList();
             renderToolbar();
             renderGrid();
@@ -395,16 +406,54 @@
         return wrap.querySelector('tbody tr[data-ri="' + r + '"] td[data-ci="' + c + '"]');
     }
 
+    function normRange(a, b) {
+        return {
+            r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c),
+            r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c)
+        };
+    }
+
+    /** 当前选区（未设置 range 时退化为锚点单格） */
+    function curRange() {
+        if (!DT.sel) return null;
+        if (!DT.range) return { r1: DT.sel.r, c1: DT.sel.c, r2: DT.sel.r, c2: DT.sel.c };
+        return DT.range;
+    }
+    function isMultiSel() {
+        var g = curRange();
+        return !!g && (g.r2 > g.r1 || g.c2 > g.c1);
+    }
+
     function applySelection() {
         var wrap = $('dt-grid-wrap');
         if (!wrap) return;
         wrap.querySelectorAll('td.dt-cell-selected').forEach(function (td) { td.classList.remove('dt-cell-selected'); });
+        wrap.querySelectorAll('td.dt-cell-inrange').forEach(function (td) { td.classList.remove('dt-cell-inrange'); });
         wrap.querySelectorAll('tr.dt-row-selected').forEach(function (tr) { tr.classList.remove('dt-row-selected'); });
-        if (!DT.sel) return;
-        var td = tdOf(DT.sel.r, DT.sel.c);
-        if (td) td.classList.add('dt-cell-selected');
-        var tr = wrap.querySelector('tbody tr[data-ri="' + DT.sel.r + '"]');
-        if (tr) tr.classList.add('dt-row-selected');
+        // 行/列被删除或重排后，索引可能越界：先夹紧，避免选区指向不存在的单元格
+        var maxR = DT.rows.length - 1, maxC = DT.columns.length - 1;
+        if (DT.sel && (DT.sel.r > maxR || DT.sel.c > maxC || maxR < 0 || maxC < 0)) {
+            DT.sel = null; DT.focus = null; DT.range = null;
+        }
+        if (DT.range && maxR >= 0 && maxC >= 0) {
+            DT.range = {
+                r1: Math.max(0, Math.min(DT.range.r1, maxR)), r2: Math.max(0, Math.min(DT.range.r2, maxR)),
+                c1: Math.max(0, Math.min(DT.range.c1, maxC)), c2: Math.max(0, Math.min(DT.range.c2, maxC))
+            };
+        }
+        if (!DT.sel) { positionFillHandle(); return; }
+        var g = curRange();
+        for (var r = g.r1; r <= g.r2; r++) {
+            var tr = wrap.querySelector('tbody tr[data-ri="' + r + '"]');
+            if (tr) tr.classList.add('dt-row-selected');
+            for (var c = g.c1; c <= g.c2; c++) {
+                var td = tdOf(r, c);
+                if (td) td.classList.add('dt-cell-inrange');
+            }
+        }
+        var anchor = tdOf(DT.sel.r, DT.sel.c);
+        if (anchor) anchor.classList.add('dt-cell-selected');
+        positionFillHandle();
     }
 
     function selectCell(r, c, focusWrap) {
@@ -412,6 +461,8 @@
         r = Math.max(0, Math.min(DT.rows.length - 1, r));
         c = Math.max(0, Math.min(DT.columns.length - 1, c));
         DT.sel = { r: r, c: c };
+        DT.focus = { r: r, c: c };
+        DT.range = null;
         applySelection();
         var td = tdOf(r, c);
         if (td && td.scrollIntoView) td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -422,6 +473,23 @@
     }
     window.dtSelectCell = selectCell;
 
+    /** Shift+点击 / Shift+方向键 / 拖拽：移动选区活动端，锚点不动 */
+    function extendSelTo(r, c) {
+        if (!DT.sel) { selectCell(r, c); return; }
+        r = Math.max(0, Math.min(DT.rows.length - 1, r));
+        c = Math.max(0, Math.min(DT.columns.length - 1, c));
+        DT.focus = { r: r, c: c };
+        DT.range = normRange(DT.sel, DT.focus);
+        applySelection();
+        var td = tdOf(r, c);
+        if (td && td.scrollIntoView) td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    function extendSel(dr, dc) {
+        if (!DT.sel) return;
+        var f = DT.focus || DT.sel;
+        extendSelTo(f.r + dr, f.c + dc);
+    }
+
     function moveSel(dr, dc) {
         if (!DT.sel) return;
         var r = DT.sel.r + dr, c = DT.sel.c + dc;
@@ -430,6 +498,444 @@
         if (r < 0 || r >= DT.rows.length) return;
         selectCell(r, c);
     }
+
+    // ===================== 填充柄（Fill Handle） =====================
+    function ensureFillHandle() {
+        var wrap = $('dt-grid-wrap');
+        if (!wrap) return null;
+        var h = DT._els.fillHandle;
+        if (!h || !h.parentNode) {
+            h = document.createElement('div');
+            h.className = 'dt-fill-handle';
+            h.title = '拖拽批量填充；双击向下填充到相邻列末尾';
+            wrap.appendChild(h);
+            DT._els.fillHandle = h;
+        }
+        return h;
+    }
+
+    function positionFillHandle() {
+        var wrap = $('dt-grid-wrap');
+        if (!wrap) return;
+        var h = ensureFillHandle();
+        if (!h) return;
+        var g = curRange();
+        if (!g || DT.editing) { h.style.display = 'none'; return; }
+        var td = tdOf(g.r2, g.c2);
+        if (!td) { h.style.display = 'none'; return; }
+        var wr = wrap.getBoundingClientRect();
+        var tr = td.getBoundingClientRect();
+        h.style.display = 'block';
+        h.style.left = (tr.right - wr.left + wrap.scrollLeft - 5) + 'px';
+        h.style.top = (tr.bottom - wr.top + wrap.scrollTop - 5) + 'px';
+    }
+    window.dtPositionFillHandle = positionFillHandle;
+
+    // ===================== 批量写入 / 撤销重做 =====================
+    function cloneVal(v) {
+        return (v && typeof v === 'object') ? JSON.parse(JSON.stringify(v)) : v;
+    }
+    function sameVal(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+    function isBlank(v) {
+        return v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
+    }
+
+    /**
+     * 提交一批单元格修改（乐观渲染 + 单事务批量接口 + 成功后才入撤销栈）
+     * changes: [{ ri, ci, rowId, key, before, after }]
+     */
+    function commitChanges(changes, label, opts) {
+        opts = opts || {};
+        if (!changes.length || !DT.tid) return Promise.resolve(false);
+        var updates = {};
+        changes.forEach(function (ch) {
+            var row = DT.rows[ch.ri];
+            if (!row) return;
+            if (!row.cells) row.cells = {};
+            row.cells[ch.key] = ch.after;
+            (updates[ch.rowId] = updates[ch.rowId] || {})[ch.key] = ch.after;
+            var col = DT.columns[ch.ci];
+            var td = tdOf(ch.ri, ch.ci);
+            if (col && td) td.innerHTML = cellDisplay(col, ch.after);
+        });
+        var list = Object.keys(updates).map(function (rid) { return { row_id: Number(rid), cells: updates[rid] }; });
+        if (!list.length) return Promise.resolve(false);
+
+        beginSave();
+        return api('/' + DT.tid + '/rows/batch', { method: 'PUT', body: { updates: list } })
+            .then(function (res) {
+                if (!res || !res.success) throw new Error((res && res.error) || '保存失败');
+                endSave();
+                if (opts.replaceEntry) {
+                    // 「填充选项」切换：复用同一个撤销事务，保留最初的 before
+                    var orig = {};
+                    opts.replaceEntry.items.forEach(function (it) { orig[it.rowId + '::' + it.key] = it.before; });
+                    opts.replaceEntry.items = changes.map(function (ch) {
+                        var k = ch.rowId + '::' + ch.key;
+                        return Object.assign({}, ch, { before: (k in orig) ? orig[k] : ch.before });
+                    });
+                } else if (!opts.noUndo) {
+                    DT.undo.push({ label: label, items: changes });
+                    if (DT.undo.length > 50) DT.undo.shift();
+                    DT.redo = [];
+                }
+                return true;
+            })
+            .catch(function (e) {
+                changes.forEach(function (ch) {
+                    var row = DT.rows[ch.ri];
+                    if (row && row.cells) row.cells[ch.key] = ch.before;
+                    var col = DT.columns[ch.ci];
+                    var td = tdOf(ch.ri, ch.ci);
+                    if (col && td) td.innerHTML = cellDisplay(col, ch.before);
+                });
+                endSave(e.message);
+                toast('保存失败：' + e.message, 'error');
+                return false;
+            });
+    }
+
+    function locateRow(rowId) {
+        for (var i = 0; i < DT.rows.length; i++) if (DT.rows[i].id === Number(rowId)) return i;
+        return -1;
+    }
+    function locateCol(key) {
+        for (var j = 0; j < DT.columns.length; j++) if (DT.columns[j].col_key === key) return j;
+        return -1;
+    }
+
+    function applyHistoryEntry(entry, useBefore) {
+        var changes = [];
+        entry.items.forEach(function (it) {
+            var ri = locateRow(it.rowId);
+            var ci = locateCol(it.key);
+            if (ri < 0 || ci < 0) return;
+            changes.push({
+                ri: ri, ci: ci, rowId: it.rowId, key: it.key,
+                before: useBefore ? it.after : it.before,
+                after: useBefore ? it.before : it.after
+            });
+        });
+        if (!changes.length) {
+            toast('无法撤销：对应的行或列已被删除', 'warning');
+            return Promise.resolve(false);
+        }
+        return commitChanges(changes, useBefore ? '撤销' : '重做', { noUndo: true });
+    }
+
+    function dtUndo() {
+        if (!DT.undo.length) { toast('没有可撤销的操作', 'info'); return; }
+        var entry = DT.undo.pop();
+        applyHistoryEntry(entry, true).then(function (ok) {
+            if (ok) { DT.redo.push(entry); toast('已撤销：' + entry.label, 'success'); }
+            else DT.undo.push(entry);
+        });
+    }
+    function dtRedo() {
+        if (!DT.redo.length) { toast('没有可重做的操作', 'info'); return; }
+        var entry = DT.redo.pop();
+        applyHistoryEntry(entry, false).then(function (ok) {
+            if (ok) { DT.undo.push(entry); toast('已重做：' + entry.label, 'success'); }
+            else DT.redo.push(entry);
+        });
+    }
+    window.dtUndo = dtUndo;
+    window.dtRedo = dtRedo;
+
+    // ===================== 智能填充（对标腾讯文档 / 飞书在线表格） =====================
+    var CYCLE_LISTS = [
+        ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'],
+        ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
+        ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月'],
+        ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+        ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+    ];
+
+    /**
+     * 推断填充序列。mode: 'auto'（单格复制 / 多格找规律）| 'copy' | 'series'
+     * 返回 { values: [...], used: 'copy' | 'series' }
+     * 图片 / 附件 / 单选 / 链接列一律退化为复制引用（与竞品一致，不做序列化推断）
+     */
+    function inferSeries(col, src, mode, count) {
+        var out = [];
+        var n = src.length;
+        function copyFill() {
+            for (var i = 0; i < count; i++) out.push(cloneVal(src[i % n]));
+            return { values: out, used: 'copy' };
+        }
+        if (!n) return { values: out, used: 'copy' };
+        if (mode === 'copy' || n < 2) return copyFill();
+        if (['image', 'file', 'select', 'url'].indexOf(col.col_type) >= 0) return copyFill();
+        if (src.some(isBlank)) return copyFill();
+
+        // 1) 纯数字 → 等差
+        var nums = src.map(function (v) {
+            if (typeof v === 'number') return v;
+            if (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v))) return Number(v);
+            return null;
+        });
+        if (nums.every(function (x) { return x !== null; })) {
+            var step = nums[n - 1] - nums[n - 2];
+            var base = nums[n - 1];
+            for (var i2 = 1; i2 <= count; i2++) {
+                var v2 = base + step * i2;
+                out.push(col.col_type === 'text' ? String(v2) : v2);
+            }
+            return { values: out, used: 'series' };
+        }
+
+        // 2) 日期 → 按日递增（保留分隔符与补零宽度）
+        var dRe = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/;
+        var ds = src.map(function (v) {
+            var m = (typeof v === 'string') ? v.trim().match(dRe) : null;
+            return m ? { t: Date.UTC(Number(m[1]), Number(m[3]) - 1, Number(m[4])), sep: m[2], pad: m[3].length > 1 } : null;
+        });
+        if (ds.every(function (x) { return x !== null; })) {
+            var dstep = ds[n - 1].t - ds[n - 2].t;
+            var pad2 = function (x) { return (x < 10 ? '0' : '') + x; };
+            for (var j = 1; j <= count; j++) {
+                var d = new Date(ds[n - 1].t + dstep * j);
+                var mo = d.getUTCMonth() + 1, da = d.getUTCDate();
+                out.push(d.getUTCFullYear() + ds[n - 1].sep + (ds[n - 1].pad ? pad2(mo) : mo) + ds[n - 1].sep + (ds[n - 1].pad ? pad2(da) : da));
+            }
+            return { values: out, used: 'series' };
+        }
+
+        // 3) 字符 + 数字（如 房间号-001）→ 保留前导零宽度
+        var tRe = /^(.*?)(\d+)(\D*)$/;
+        var ts = src.map(function (v) {
+            var m = (typeof v === 'string') ? v.match(tRe) : null;
+            return m ? { pre: m[1], num: Number(m[2]), width: m[2].length, suf: m[3] } : null;
+        });
+        if (ts.every(function (x) { return x !== null; }) &&
+            ts.every(function (x) { return x.pre === ts[0].pre && x.suf === ts[0].suf; })) {
+            var tstep = ts[n - 1].num - ts[n - 2].num;
+            for (var k = 1; k <= count; k++) {
+                var nv = ts[n - 1].num + tstep * k;
+                var s = String(Math.abs(nv));
+                while (s.length < ts[n - 1].width) s = '0' + s;
+                out.push(ts[n - 1].pre + (nv < 0 ? '-' : '') + s + ts[n - 1].suf);
+            }
+            return { values: out, used: 'series' };
+        }
+
+        // 4) 周期词（星期 / 月份，中英）
+        if (src.every(function (v) { return typeof v === 'string'; })) {
+            for (var ci = 0; ci < CYCLE_LISTS.length; ci++) {
+                var list = CYCLE_LISTS[ci];
+                var idxs = src.map(function (v) {
+                    var low = v.trim().toLowerCase();
+                    for (var x = 0; x < list.length; x++) if (list[x].toLowerCase() === low) return x;
+                    return -1;
+                });
+                if (idxs.every(function (x) { return x >= 0; })) {
+                    for (var q = 1; q <= count; q++) {
+                        out.push(list[(((idxs[n - 1] + q) % list.length) + list.length) % list.length]);
+                    }
+                    return { values: out, used: 'series' };
+                }
+            }
+        }
+
+        return copyFill();
+    }
+
+    /**
+     * 填充：src 为源选区，dir ∈ down/up/right/left，count 为延伸格数
+     * opts.replaceEntry：切换「填充选项」时复用同一个撤销事务
+     */
+    function applyFill(src, dir, count, mode, opts) {
+        opts = opts || {};
+        if (!DT.tid || count <= 0) return Promise.resolve(false);
+        var vertical = (dir === 'down' || dir === 'up');
+        var reverse = (dir === 'up' || dir === 'left');
+        var changes = [];
+        var usedMode = 'copy';
+
+        function pushCell(r, c, val) {
+            var row = DT.rows[r], col = DT.columns[c];
+            if (!row || !col) return;
+            var before = row.cells ? row.cells[col.col_key] : undefined;
+            if (sameVal(before, val)) return;
+            changes.push({ ri: r, ci: c, rowId: row.id, key: col.col_key, before: before, after: val });
+        }
+
+        if (vertical) {
+            for (var c = src.c1; c <= src.c2; c++) {
+                var col = DT.columns[c];
+                if (!col) continue;
+                var seq = [];
+                for (var r = src.r1; r <= src.r2; r++) {
+                    seq.push(DT.rows[r] && DT.rows[r].cells ? DT.rows[r].cells[col.col_key] : '');
+                }
+                if (reverse) seq.reverse();
+                var res = inferSeries(col, seq, mode, count);
+                if (res.used === 'series') usedMode = 'series';
+                for (var i = 0; i < count; i++) {
+                    var rr = reverse ? (src.r1 - 1 - i) : (src.r2 + 1 + i);
+                    pushCell(rr, c, res.values[i]);
+                }
+            }
+        } else {
+            // 横向：各列类型可能不同，不做序列推断，按源块循环复制（与竞品「单格复制」语义一致）
+            var w = src.c2 - src.c1 + 1;
+            for (var r2 = src.r1; r2 <= src.r2; r2++) {
+                var row = DT.rows[r2];
+                if (!row) continue;
+                for (var z = 0; z < count; z++) {
+                    var cc = reverse ? (src.c1 - 1 - z) : (src.c2 + 1 + z);
+                    var srcCol = reverse
+                        ? (src.c2 - (z % w))
+                        : (src.c1 + (z % w));
+                    var colS = DT.columns[srcCol];
+                    if (!colS) continue;
+                    pushCell(r2, cc, cloneVal(row.cells ? row.cells[colS.col_key] : ''));
+                }
+            }
+        }
+
+        if (!changes.length) { toast('没有需要填充的内容', 'info'); return Promise.resolve(false); }
+
+        var newRange = {
+            r1: Math.min(src.r1, dir === 'up' ? src.r1 - count : src.r1),
+            c1: Math.min(src.c1, dir === 'left' ? src.c1 - count : src.c1),
+            r2: Math.max(src.r2, dir === 'down' ? src.r2 + count : src.r2),
+            c2: Math.max(src.c2, dir === 'right' ? src.c2 + count : src.c2)
+        };
+
+        return commitChanges(changes, '填充', { replaceEntry: opts.replaceEntry }).then(function (ok) {
+            if (!ok) return false;
+            DT.range = newRange;
+            DT.focus = { r: newRange.r2, c: newRange.c2 };
+            applySelection();
+            if (!opts.replaceEntry) {
+                DT.lastFill = { src: src, dir: dir, count: count, mode: mode, used: usedMode, entry: DT.undo[DT.undo.length - 1] };
+                showFillOptions();
+            } else if (DT.lastFill) {
+                DT.lastFill.used = usedMode;
+                DT.lastFill.mode = mode;
+            }
+            setStatus('已填充 ' + changes.length + ' 个单元格');
+            return true;
+        });
+    }
+
+    /** 填充后右下角的「填充选项」浮标：复制单元格 / 填充序列（切换即重算，不重新拖） */
+    function showFillOptions() {
+        hideFillOptions();
+        var wrap = $('dt-grid-wrap');
+        var f = DT.lastFill;
+        if (!wrap || !f) return;
+        var btn = document.createElement('div');
+        btn.className = 'dt-fill-opt';
+        btn.title = '填充选项';
+        btn.textContent = '▾';
+        wrap.appendChild(btn);
+        var td = tdOf(f.src.r2, f.src.c2);
+        if (td) {
+            var wr = wrap.getBoundingClientRect(), tr = td.getBoundingClientRect();
+            btn.style.left = (tr.right - wr.left + wrap.scrollLeft + 8) + 'px';
+            btn.style.top = (tr.bottom - wr.top + wrap.scrollTop - 10) + 'px';
+        }
+        btn.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            var rect = btn.getBoundingClientRect();
+            showMenu(rect.left, rect.bottom + 4, [
+                { label: (f.used === 'copy' ? '✓ ' : '　') + '复制单元格', act: function () { refillWith('copy'); } },
+                { label: (f.used === 'series' ? '✓ ' : '　') + '填充序列', act: function () { refillWith('series'); } }
+            ]);
+        });
+        DT._els.fillOpt = btn;
+    }
+    function hideFillOptions() {
+        var b = DT._els.fillOpt;
+        if (b && b.parentNode) b.parentNode.removeChild(b);
+        DT._els.fillOpt = null;
+    }
+    function refillWith(mode) {
+        var f = DT.lastFill;
+        if (!f || !f.entry) return;
+        if (mode === f.used) return;
+        // 先把目标区域还原成填充前的值，再按新模式重算
+        f.entry.items.forEach(function (it) {
+            var ri = locateRow(it.rowId);
+            if (ri < 0) return;
+            var row = DT.rows[ri];
+            if (!row.cells) row.cells = {};
+            row.cells[it.key] = it.before;
+        });
+        hideFillOptions();
+        applyFill(f.src, f.dir, f.count, mode, { replaceEntry: f.entry });
+    }
+
+    /** 双击填充柄：向下填充到相邻列（左右取较长者）最后一个非空行 */
+    function fillDownToNeighbor() {
+        var src = curRange();
+        if (!src) return;
+        var refLast = -1;
+        [src.c1 - 1, src.c2 + 1].forEach(function (c) {
+            if (c < 0 || c >= DT.columns.length) return;
+            var col = DT.columns[c];
+            for (var r = DT.rows.length - 1; r > src.r2; r--) {
+                var v = DT.rows[r].cells ? DT.rows[r].cells[col.col_key] : '';
+                if (!isBlank(v)) { refLast = Math.max(refLast, r); break; }
+            }
+        });
+        if (refLast <= src.r2) {
+            toast('无法确认填充范围：相邻列没有数据可参考', 'warning');
+            return;
+        }
+        applyFill(src, 'down', refLast - src.r2, 'auto');
+    }
+
+    /** Ctrl+D / Ctrl+R：把选区首行（首列）复制填充到选区其余部分；单格时向下填充连续空白格 */
+    function fillFromSelection(dir) {
+        var g = curRange();
+        if (!g) return;
+        if (dir === 'down' && g.r1 === g.r2) {
+            var c = g.c1;
+            var r = g.r1 + 1;
+            while (r < DT.rows.length && isBlank(DT.rows[r].cells ? DT.rows[r].cells[DT.columns[c].col_key] : '')) r++;
+            if (r - 1 <= g.r1) { toast('下方没有空白单元格可填充', 'info'); return; }
+            applyFill(g, 'down', r - 1 - g.r1, 'copy');
+            return;
+        }
+        if (dir === 'right' && g.c1 === g.c2) {
+            var rr = g.r1;
+            var cc = g.c1 + 1;
+            while (cc < DT.columns.length && isBlank(DT.rows[rr].cells ? DT.rows[rr].cells[DT.columns[cc].col_key] : '')) cc++;
+            if (cc - 1 <= g.c1) { toast('右侧没有空白单元格可填充', 'info'); return; }
+            applyFill(g, 'right', cc - 1 - g.c1, 'copy');
+            return;
+        }
+        if (dir === 'down') applyFill({ r1: g.r1, c1: g.c1, r2: g.r1, c2: g.c2 }, 'down', g.r2 - g.r1, 'copy');
+        else applyFill({ r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c1 }, 'right', g.c2 - g.c1, 'copy');
+    }
+
+    /** 批量清空选区内容（Delete / 右键「清除内容」） */
+    function clearRange() {
+        var g = curRange();
+        if (!g) return;
+        var changes = [];
+        for (var r = g.r1; r <= g.r2; r++) {
+            var row = DT.rows[r];
+            if (!row) continue;
+            for (var c = g.c1; c <= g.c2; c++) {
+                var col = DT.columns[c];
+                if (!col) continue;
+                var before = row.cells ? row.cells[col.col_key] : undefined;
+                var after = (col.col_type === 'image' || col.col_type === 'file') ? [] : '';
+                if (sameVal(before, after)) continue;
+                changes.push({ ri: r, ci: c, rowId: row.id, key: col.col_key, before: before, after: after });
+            }
+        }
+        if (!changes.length) return;
+        commitChanges(changes, '清除内容').then(function (ok) {
+            if (ok) toast('已清除 ' + changes.length + ' 个单元格', 'success');
+        });
+    }
+    window.dtClearRange = clearRange;
 
     // ===================== 编辑器（fixed 浮层覆盖） =====================
     function closeEditor(silent) {
@@ -557,27 +1063,15 @@
         if (wrap) wrap.focus({ preventScroll: true });
     }
 
-    /** 写入单元格（乐观更新 + PATCH 局部合并） */
+    /** 写入单元格（乐观更新 + 批量接口 + 进撤销栈） */
     function setCellValue(ri, col, val, td) {
         var row = DT.rows[ri];
-        if (!row) return;
-        var old = row.cells ? row.cells[col.col_key] : undefined;
-        if (JSON.stringify(old) === JSON.stringify(val)) return;
-        if (!row.cells) row.cells = {};
-        row.cells[col.col_key] = val;
-        var target = td || tdOf(ri, DT.columns.indexOf(col));
-        if (target) target.innerHTML = cellDisplay(col, val);
-        beginSave();
-        api('/' + DT.tid + '/rows/' + row.id, { method: 'PATCH', body: { cells: (function () { var o = {}; o[col.col_key] = val; return o; })() } })
-            .then(function (res) {
-                if (!res.success) throw new Error(res.error);
-                endSave();
-            }).catch(function (e) {
-                row.cells[col.col_key] = old;
-                if (target) target.innerHTML = cellDisplay(col, old);
-                endSave(e.message);
-                toast('保存失败：' + e.message, 'error');
-            });
+        if (!row || !col) return Promise.resolve(false);
+        var ci = DT.columns.indexOf(col);
+        if (ci < 0) return Promise.resolve(false);
+        var before = row.cells ? row.cells[col.col_key] : undefined;
+        if (sameVal(before, val)) return Promise.resolve(false);
+        return commitChanges([{ ri: ri, ci: ci, rowId: row.id, key: col.col_key, before: before, after: val }], '编辑');
     }
     window.dtSetCellValue = setCellValue;
 
@@ -874,28 +1368,26 @@
             if (!res.success) throw new Error(res.error);
             DT.columns = res.columns || [];
             DT.rows = res.rows || [];
-            // 逐行 PATCH（一次事务批量）
-            var jobs = [];
+            // 收集变更 → 单事务批量提交（同时进撤销栈，一次 Ctrl+Z 可整体回退）
+            var changes = [];
             for (var r = 0; r < grid.length; r++) {
                 var row = DT.rows[startR + r];
                 if (!row) continue;
-                var cells = {};
                 for (var c = 0; c < grid[r].length; c++) {
                     var col = DT.columns[startC + c];
                     if (!col) continue;
                     var cv = coerce(col, grid[r][c]);
                     if (cv === null) continue;          // 类型不匹配，跳过该格
-                    cells[col.col_key] = cv;
+                    var before = row.cells ? row.cells[col.col_key] : undefined;
+                    if (sameVal(before, cv)) continue;
+                    changes.push({ ri: startR + r, ci: startC + c, rowId: row.id, key: col.col_key, before: before, after: cv });
                 }
-                if (!Object.keys(cells).length) continue;
-                row.cells = Object.assign({}, row.cells || {}, cells);
-                jobs.push(api('/' + DT.tid + '/rows/' + row.id, { method: 'PATCH', body: { cells: cells } }));
             }
-            return Promise.all(jobs);
-        }).then(function () {
+            return commitChanges(changes, '粘贴');
+        }).then(function (ok) {
             renderGrid();
             selectCell(startR, startC);
-            toast('已粘贴 ' + grid.length + ' 行', 'success');
+            toast(ok ? ('已粘贴 ' + grid.length + ' 行') : '没有可粘贴的内容（类型不匹配或内容为空）', ok ? 'success' : 'info');
             setStatus('已保存');
         }).catch(function (e) {
             console.error('[DT] applyPasteGrid', e);
@@ -935,18 +1427,149 @@
     function dtDeleteRow(ri) {
         var row = DT.rows[ri];
         if (!row) return;
-        if (!confirm('确认删除第 ' + (ri + 1) + ' 行？')) return;
-        beginSave();
-        api('/' + DT.tid + '/rows/' + row.id, { method: 'DELETE' })
-            .then(function (res) {
-                if (!res.success) throw new Error(res.error);
-                DT.rows.splice(ri, 1);
-                DT.sel = null;
-                renderGrid();
-                endSave();
-            }).catch(function (e) { endSave(e.message); toast(e.message, 'error'); });
+        var doDelete = function () {
+            beginSave();
+            api('/' + DT.tid + '/rows/' + row.id, { method: 'DELETE' })
+                .then(function (res) {
+                    if (!res.success) throw new Error(res.error);
+                    DT.rows.splice(ri, 1);
+                    DT.sel = null; DT.focus = null; DT.range = null;
+                    renderGrid();
+                    endSave();
+                }).catch(function (e) { endSave(e.message); toast(e.message, 'error'); });
+        };
+        var msg = '确认删除第 ' + (ri + 1) + ' 行？删除后不可恢复。';
+        if (typeof uiConfirm === 'function') {
+            uiConfirm(msg, { danger: true, okText: '删除' }).then(function (ok) { if (ok) doDelete(); });
+        } else if (window.confirm(msg)) {
+            doDelete();
+        }
     }
     window.dtDeleteRow = dtDeleteRow;
+
+    /** 批量删除连续行（选区跨多行时右键可用） */
+    function deleteRowsRange(r1, r2) {
+        var ids = [];
+        for (var r = r1; r <= r2; r++) if (DT.rows[r]) ids.push(DT.rows[r].id);
+        if (!ids.length) return;
+        var doDelete = function () {
+            beginSave();
+            var chain = Promise.resolve();
+            ids.forEach(function (id) {
+                chain = chain.then(function () { return api('/' + DT.tid + '/rows/' + id, { method: 'DELETE' }); });
+            });
+            chain.then(function () {
+                return api('/' + DT.tid + (DT.gameId ? '?game_id=' + DT.gameId : ''));
+            }).then(function (res) {
+                if (!res.success) throw new Error(res.error);
+                DT.columns = res.columns || DT.columns;
+                DT.rows = res.rows || [];
+                DT.sel = null; DT.focus = null; DT.range = null;
+                renderGrid();
+                endSave();
+                toast('已删除 ' + ids.length + ' 行', 'success');
+            }).catch(function (e) { endSave(e.message); toast('删除失败：' + e.message, 'error'); });
+        };
+        var msg = '确定删除选中的 ' + ids.length + ' 行？删除后不可恢复（撤销只覆盖单元格内容，不含删行）。';
+        if (typeof uiConfirm === 'function') {
+            uiConfirm(msg, { danger: true, okText: '删除' }).then(function (ok) { if (ok) doDelete(); });
+        } else if (window.confirm(msg)) {
+            doDelete();
+        }
+    }
+
+    /** 单元格右键菜单：批量操作入口（对标腾讯文档「清除内容」/ 飞书「清除数据」） */
+    function dtCellMenu(e) {
+        var g = curRange();
+        if (!g) return;
+        var n = (g.r2 - g.r1 + 1) * (g.c2 - g.c1 + 1);
+        var items = [
+            { label: '🧹 清除内容（' + n + ' 格）', act: function () { clearRange(); } },
+            { divider: true },
+            { label: '⬇ 向下填充（Ctrl+D）', act: function () { fillFromSelection('down'); } },
+            { label: '➡ 向右填充（Ctrl+R）', act: function () { fillFromSelection('right'); } }
+        ];
+        if (g.r2 > g.r1) {
+            items.push({ divider: true });
+            items.push({
+                label: '🗑 删除所选的 ' + (g.r2 - g.r1 + 1) + ' 行',
+                danger: true,
+                act: function () { deleteRowsRange(g.r1, g.r2); }
+            });
+        }
+        showMenu(e.clientX, e.clientY, items);
+    }
+    window.dtCellMenu = dtCellMenu;
+
+    /** 填充柄拖拽：预览虚框 → 松手提交；Esc 或拖回源区取消 */
+    function startFillDrag(e) {
+        var wrap = $('dt-grid-wrap');
+        var src = curRange();
+        if (!wrap || !src) return;
+        var a = tdOf(src.r1, src.c1), b = tdOf(src.r2, src.c2);
+        if (!a || !b) return;
+        var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+        var srcRect = {
+            left: Math.min(ra.left, rb.left), top: Math.min(ra.top, rb.top),
+            right: Math.max(ra.right, rb.right), bottom: Math.max(ra.bottom, rb.bottom)
+        };
+        var preview = null;
+        var cancelled = false;
+        document.body.classList.add('dt-filling');
+        hideFillOptions();
+
+        function clearPreview() {
+            wrap.querySelectorAll('td.dt-fill-preview').forEach(function (td) { td.classList.remove('dt-fill-preview'); });
+        }
+        function onMove(ev) {
+            if (cancelled) return;
+            var dy = ev.clientY > srcRect.bottom ? ev.clientY - srcRect.bottom : (ev.clientY < srcRect.top ? ev.clientY - srcRect.top : 0);
+            var dx = ev.clientX > srcRect.right ? ev.clientX - srcRect.right : (ev.clientX < srcRect.left ? ev.clientX - srcRect.left : 0);
+            if (!dy && !dx) { clearPreview(); preview = null; return; }
+            var dir = Math.abs(dy) >= Math.abs(dx) ? (dy > 0 ? 'down' : 'up') : (dx > 0 ? 'right' : 'left');
+            var el = document.elementFromPoint(ev.clientX, ev.clientY);
+            var t = el && el.closest ? el.closest('tbody td[data-ci]') : null;
+            if (!t) return;
+            var pr = Number(t.parentNode.dataset.ri), pc = Number(t.dataset.ci);
+            var count = dir === 'down' ? pr - src.r2 : (dir === 'up' ? src.r1 - pr : (dir === 'right' ? pc - src.c2 : src.c1 - pc));
+            if (count <= 0) { clearPreview(); preview = null; return; }
+            var area = dir === 'down' ? { r1: src.r2 + 1, r2: src.r2 + count, c1: src.c1, c2: src.c2 }
+                : dir === 'up' ? { r1: src.r1 - count, r2: src.r1 - 1, c1: src.c1, c2: src.c2 }
+                : dir === 'right' ? { r1: src.r1, r2: src.r2, c1: src.c2 + 1, c2: src.c2 + count }
+                : { r1: src.r1, r2: src.r2, c1: src.c1 - count, c2: src.c1 - 1 };
+            preview = { dir: dir, count: count };
+            clearPreview();
+            for (var r = area.r1; r <= area.r2; r++) {
+                for (var c = area.c1; c <= area.c2; c++) {
+                    var td = tdOf(r, c);
+                    if (td) td.classList.add('dt-fill-preview');
+                }
+            }
+        }
+        function cleanup() {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            document.removeEventListener('keydown', onKey, true);
+            document.body.classList.remove('dt-filling');
+        }
+        function onKey(ev) {
+            if (ev.key !== 'Escape') return;
+            cancelled = true;
+            clearPreview();
+            cleanup();
+            toast('已取消填充', 'info');
+        }
+        function onUp() {
+            cleanup();
+            clearPreview();
+            if (cancelled || !preview) return;
+            applyFill(src, preview.dir, preview.count, 'auto');
+        }
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+        document.addEventListener('keydown', onKey, true);
+    }
+    window.dtStartFillDrag = startFillDrag;
 
     function dtRowMenu(e, ri) {
         e.preventDefault();
@@ -1379,7 +2002,9 @@
 
         // ---- 单击选中 / 双击编辑 / 图片点击 ----
         wrap.addEventListener('click', function (e) {
+            if (DT._suppressClick) { DT._suppressClick = false; return; }
             if (DT.editing) return;
+            hideFillOptions();
             var td = e.target.closest('tbody td[data-ci]');
             if (!td) return;
             var ri = Number(td.parentNode.dataset.ri);
@@ -1400,16 +2025,72 @@
                 startEdit();
                 return;
             }
+            if (e.shiftKey && DT.sel) { extendSelTo(ri, ci); return; }
             selectCell(ri, ci);
         });
 
         wrap.addEventListener('dblclick', function (e) {
+            if (e.target.closest('.dt-fill-handle')) {
+                e.preventDefault();
+                e.stopPropagation();
+                fillDownToNeighbor();
+                return;
+            }
             var td = e.target.closest('tbody td[data-ci]');
             if (!td) return;
             var ri = Number(td.parentNode.dataset.ri);
             var ci = Number(td.dataset.ci);
             selectCell(ri, ci, false);
             startEdit();
+        });
+
+        // ---- 拖拽框选 + 填充柄拖拽 ----
+        wrap.addEventListener('mousedown', function (e) {
+            if (e.button !== 0) return;
+            DT._suppressClick = false;      // 新手势开始：丢弃上一次拖拽留下的 click 抑制标记
+            if (e.target.closest('.dt-fill-handle')) {
+                e.preventDefault();
+                e.stopPropagation();
+                startFillDrag(e);
+                return;
+            }
+            if (DT.editing) return;
+            if (e.target.closest('.dt-col-resizer') || e.target.closest('thead')) return;
+            var td = e.target.closest('tbody td[data-ci]');
+            if (!td) return;
+            var startR = Number(td.parentNode.dataset.ri);
+            var startC = Number(td.dataset.ci);
+            var dragging = false;
+            function onMoveSel(ev) {
+                if (!dragging) {
+                    if (Math.abs(ev.clientX - e.clientX) + Math.abs(ev.clientY - e.clientY) < 5) return;
+                    dragging = true;
+                    document.body.classList.add('dt-selecting');
+                    // 拖拽起点即新锚点（按住 Shift 时保留原锚点做扩展）
+                    if (!e.shiftKey || !DT.sel) {
+                        DT.sel = { r: startR, c: startC };
+                        DT.focus = { r: startR, c: startC };
+                        DT.range = null;
+                    }
+                }
+                var el = document.elementFromPoint(ev.clientX, ev.clientY);
+                var t = el && el.closest ? el.closest('tbody td[data-ci]') : null;
+                if (!t) return;
+                extendSelTo(Number(t.parentNode.dataset.ri), Number(t.dataset.ci));
+            }
+            function onUpSel() {
+                document.removeEventListener('mousemove', onMoveSel);
+                document.removeEventListener('mouseup', onUpSel);
+                document.body.classList.remove('dt-selecting');
+                if (dragging) {
+                    DT._suppressClick = true;      // 拖拽结束后紧跟的 click 不应重置选区
+                    setTimeout(function () { DT._suppressClick = false; }, 0);   // 兜底：click 未触发时也要复位
+                    var w2 = $('dt-grid-wrap');
+                    if (w2) w2.focus({ preventScroll: true });
+                }
+            }
+            document.addEventListener('mousemove', onMoveSel);
+            document.addEventListener('mouseup', onUpSel);
         });
 
         // ---- 右键：行菜单 ----
@@ -1427,13 +2108,27 @@
             var td = e.target.closest('tbody td[data-ci]');
             if (td) {
                 e.preventDefault();
-                selectCell(Number(td.parentNode.dataset.ri), Number(td.dataset.ci));
+                var cri = Number(td.parentNode.dataset.ri), cci = Number(td.dataset.ci);
+                var g = curRange();
+                var inside = g && cri >= g.r1 && cri <= g.r2 && cci >= g.c1 && cci <= g.c2;
+                if (!inside) selectCell(cri, cci);
+                dtCellMenu(e);
             }
         });
 
         // ---- 键盘导航（根级委托） ----
         wrap.addEventListener('keydown', function (e) {
             if (DT.editing) return;
+            var ctrl = e.ctrlKey || e.metaKey;
+
+            // 撤销 / 重做（对标腾讯文档 / 飞书：Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z）
+            if (ctrl && !e.altKey && (e.key === 'z' || e.key === 'Z')) {
+                e.preventDefault();
+                if (e.shiftKey) dtRedo(); else dtUndo();
+                return;
+            }
+            if (ctrl && !e.altKey && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); dtRedo(); return; }
+
             if (!DT.sel) {
                 if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].indexOf(e.key) >= 0 && DT.rows.length) {
                     e.preventDefault();
@@ -1441,8 +2136,36 @@
                 }
                 return;
             }
-            var ctrl = e.ctrlKey || e.metaKey;
-            if (ctrl) return;    // Ctrl+C/V 交给 copy/paste 事件
+
+            if (ctrl) {
+                if (e.key === 'a' || e.key === 'A') {
+                    e.preventDefault();
+                    if (DT.rows.length && DT.columns.length) {
+                        DT.range = { r1: 0, c1: 0, r2: DT.rows.length - 1, c2: DT.columns.length - 1 };
+                        DT.focus = { r: DT.rows.length - 1, c: DT.columns.length - 1 };
+                        applySelection();
+                    }
+                    return;
+                }
+                if (e.key === 'd' || e.key === 'D') { e.preventDefault(); fillFromSelection('down'); return; }
+                if (e.key === 'r' || e.key === 'R') { e.preventDefault(); fillFromSelection('right'); return; }
+                return;    // 其余 Ctrl+C/V 交给 copy/paste 事件
+            }
+
+            if (e.shiftKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.key) >= 0) {
+                e.preventDefault();
+                extendSel(e.key === 'ArrowUp' ? -1 : (e.key === 'ArrowDown' ? 1 : 0),
+                          e.key === 'ArrowLeft' ? -1 : (e.key === 'ArrowRight' ? 1 : 0));
+                return;
+            }
+            if (e.shiftKey && (e.key === ' ' || e.code === 'Space')) {
+                e.preventDefault();
+                DT.range = { r1: DT.sel.r, r2: DT.sel.r, c1: 0, c2: DT.columns.length - 1 };
+                DT.focus = { r: DT.sel.r, c: DT.columns.length - 1 };
+                applySelection();
+                return;
+            }
+
             switch (e.key) {
                 case 'ArrowUp': e.preventDefault(); moveSel(-1, 0); break;
                 case 'ArrowDown': e.preventDefault(); moveSel(1, 0); break;
@@ -1455,14 +2178,15 @@
                     startEdit();
                     break;
                 case 'Delete':
-                case 'Backspace': {
+                case 'Backspace':
                     e.preventDefault();
-                    var col = DT.columns[DT.sel.c];
-                    if (!col) break;
-                    setCellValue(DT.sel.r, col, col.col_type === 'image' || col.col_type === 'file' ? [] : '', tdOf(DT.sel.r, DT.sel.c));
+                    clearRange();
                     break;
-                }
-                case 'Escape': DT.sel = null; applySelection(); break;
+                case 'Escape':
+                    DT.sel = null; DT.focus = null; DT.range = null;
+                    hideFillOptions();
+                    applySelection();
+                    break;
                 default:
                     // 直接键入字符进入编辑（排除功能键）
                     if (e.key.length === 1 && !e.altKey) {
@@ -1472,25 +2196,36 @@
             }
         });
 
-        // ---- 复制：同时写 text/plain 与 text/html（可贴回 Excel / 本表） ----
+        // ---- 复制：整个选区（text/plain 制表符分隔 + text/html 表格，可贴回 Excel） ----
         wrap.addEventListener('copy', function (e) {
             if (DT.editing || !DT.sel) return;
-            var col = DT.columns[DT.sel.c];
-            var row = DT.rows[DT.sel.r];
-            if (!col || !row) return;
-            var v = row.cells ? row.cells[col.col_key] : '';
-            var txt = cellText(col, v);
-            e.clipboardData.setData('text/plain', txt);
-            e.clipboardData.setData('text/html', '<table><tr><td>' + esc(txt).replace(/\n/g, '<br>') + '</td></tr></table>');
+            var g = curRange();
+            var tsv = [], htmlRows = [];
+            for (var r = g.r1; r <= g.r2; r++) {
+                var line = [], cells = [];
+                for (var c = g.c1; c <= g.c2; c++) {
+                    var col = DT.columns[c], row = DT.rows[r];
+                    if (!col) continue;
+                    var v = (row && row.cells) ? row.cells[col.col_key] : '';
+                    var txt = cellText(col, v) || '';
+                    line.push(txt.replace(/\t/g, ' '));
+                    cells.push('<td>' + esc(txt).replace(/\n/g, '<br>') + '</td>');
+                }
+                tsv.push(line.join('\t'));
+                htmlRows.push('<tr>' + cells.join('') + '</tr>');
+            }
+            e.clipboardData.setData('text/plain', tsv.join('\n'));
+            e.clipboardData.setData('text/html', '<table>' + htmlRows.join('') + '</table>');
             e.preventDefault();
         });
 
         wrap.addEventListener('paste', handlePaste);
 
-        // ---- 滚动时让编辑浮层跟随 ----
+        // ---- 滚动时让编辑浮层 / 填充柄跟随 ----
         wrap.addEventListener('scroll', function () {
             var ed = DT._els.editor;
             if (ed && DT._els.editorTd) positionEditor(ed, DT._els.editorTd);
+            positionFillHandle();
         });
 
         // ---- 列宽拖拽 ----
